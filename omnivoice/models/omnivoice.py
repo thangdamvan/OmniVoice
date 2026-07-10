@@ -82,6 +82,31 @@ from omnivoice.utils.voice_design import (
 logger = logging.getLogger(__name__)
 
 
+def _validate_voice_clone_reference_text(ref_text: str, ref_duration: float) -> str:
+    normalized = ref_text.strip()
+    if not any(character.isalnum() for character in normalized):
+        raise ValueError(
+            "No intelligible speech was detected in the reference audio. "
+            "Use a clean 3-10 second speech sample or provide its exact transcript."
+        )
+    if ref_duration < 5.0:
+        return normalized
+
+    contains_cjk = bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", normalized))
+    if contains_cjk:
+        content_units = sum(character.isalnum() for character in normalized)
+        minimum_units = max(4, math.ceil(ref_duration * 0.8))
+    else:
+        content_units = len(re.findall(r"[^\W_]+", normalized, flags=re.UNICODE))
+        minimum_units = max(3, math.ceil(ref_duration * 0.45))
+    if content_units < minimum_units:
+        raise ValueError(
+            f"Reference transcript is too short for {ref_duration:.1f}s of audio. "
+            "Provide the exact full transcript or use a clean 3-10 second speech sample."
+        )
+    return normalized
+
+
 # ---------------------------------------------------------------------------
 # Dataclasses
 # ---------------------------------------------------------------------------
@@ -686,6 +711,12 @@ class OmniVoice(PreTrainedModel):
                 ref_duration,
             )
 
+        if ref_text is None and ref_duration > 10.0:
+            raise ValueError(
+                f"Automatic transcription is not accepted for {ref_duration:.1f}s reference audio. "
+                "Use a clean 3-10 second speech sample or provide its exact transcript."
+            )
+
         # Auto-transcribe if ref_text not provided
         if ref_text is None:
             if self._asr_pipe is None:
@@ -693,6 +724,8 @@ class OmniVoice(PreTrainedModel):
                 self.load_asr_model()
             ref_text = self.transcribe((ref_wav, self.sampling_rate))
             logger.debug("Auto-transcribed ref_text: %s", ref_text)
+
+        ref_text = _validate_voice_clone_reference_text(ref_text, ref_duration)
 
         chunk_size = self.audio_tokenizer.config.hop_length
         clip_size = int(ref_wav.shape[-1] % chunk_size)

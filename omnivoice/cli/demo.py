@@ -194,18 +194,23 @@ def build_demo(
         if duration is not None and float(duration) > 0:
             kw["duration"] = float(duration)
 
-        if mode == "clone":
-            if not ref_audio:
-                return None, "Please upload a reference audio."
-            kw["voice_clone_prompt"] = model.create_voice_clone_prompt(
-                ref_audio=ref_audio,
-                ref_text=ref_text,
-            )
-
-        if instruct and instruct.strip():
-            kw["instruct"] = instruct.strip()
-
         try:
+            if mode == "clone":
+                if not ref_audio:
+                    return None, "Please upload a reference audio."
+                if not ref_text or not ref_text.strip():
+                    return None, (
+                        "Please provide the exact full transcript of the reference "
+                        "audio. Automatic transcription is disabled for quality safety."
+                    )
+                kw["voice_clone_prompt"] = model.create_voice_clone_prompt(
+                    ref_audio=ref_audio,
+                    ref_text=ref_text.strip(),
+                )
+
+            if instruct and instruct.strip():
+                kw["instruct"] = instruct.strip()
+
             audio = model.generate(**kw)
         except Exception as e:
             return None, f"Error: {type(e).__name__}: {e}"
@@ -331,10 +336,10 @@ by Xiaomi AI Lab Next-gen Kaldi team.
                             "</span>"
                         )
                         vc_ref_text = gr.Textbox(
-                            label=("Reference Text (optional) / 参考音频文本（可选）"),
+                            label=("Reference Text (required) / 参考音频文本（必填）"),
                             lines=2,
-                            placeholder="Transcript of the reference audio. Leave empty"
-                            " to auto-transcribe via ASR models.",
+                            placeholder="Exact full transcript of the reference audio.",
+                            info="Required for quality safety. Do not enter a profile name.",
                         )
                         vc_lang = _lang_dropdown("Language (optional) / 语种 (可选)")
                         with gr.Accordion("Instruct (optional)", open=False):
