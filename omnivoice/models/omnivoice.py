@@ -89,6 +89,11 @@ def _validate_voice_clone_reference_text(ref_text: str, ref_duration: float) -> 
             "No intelligible speech was detected in the reference audio. "
             "Use a clean 3-10 second speech sample or provide its exact transcript."
         )
+    if ref_duration > 10.0:
+        raise ValueError(
+            f"Reference audio is {ref_duration:.1f}s long; the quality limit is 10 seconds. "
+            "Use one clean speaker sample between 3 and 10 seconds."
+        )
     if ref_duration < 5.0:
         return normalized
 
@@ -703,19 +708,6 @@ class OmniVoice(PreTrainedModel):
                 )
 
         ref_duration = ref_wav.shape[-1] / self.sampling_rate
-        if ref_duration > 20.0:
-            logger.warning(
-                "Reference audio is %.1fs long (>20s). This may cause slower "
-                "generation, higher memory usage, and degraded voice cloning "
-                "quality. We recommend trimming it to 3-10s.",
-                ref_duration,
-            )
-
-        if ref_text is None and ref_duration > 10.0:
-            raise ValueError(
-                f"Automatic transcription is not accepted for {ref_duration:.1f}s reference audio. "
-                "Use a clean 3-10 second speech sample or provide its exact transcript."
-            )
 
         # Auto-transcribe if ref_text not provided
         if ref_text is None:

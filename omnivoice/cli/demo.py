@@ -25,6 +25,7 @@ Usage:
 
 import argparse
 import logging
+import unicodedata
 from typing import Any, Dict
 
 import gradio as gr
@@ -40,6 +41,24 @@ from omnivoice.utils.lang_map import LANG_NAMES, lang_display_name
 # Language list — all 600+ supported languages
 # ---------------------------------------------------------------------------
 _ALL_LANGUAGES = ["Auto"] + sorted(lang_display_name(n) for n in LANG_NAMES)
+
+
+def _normalized_form_text(value: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", value.casefold())
+    return "".join(
+        character
+        for character in decomposed
+        if character.isalnum() and not unicodedata.combining(character)
+    )
+
+
+def _clone_form_error(target_text: str, reference_text: str) -> str | None:
+    if _normalized_form_text(target_text) == _normalized_form_text(reference_text):
+        return (
+            "Hai ô số 1 và số 3 đang giống nhau. Ô số 3 phải là nguyên văn lời "
+            "đang nói trong audio mẫu; hãy dùng một câu khác ở ô số 1 để kiểm tra clone."
+        )
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -203,6 +222,9 @@ def build_demo(
                         "Please provide the exact full transcript of the reference "
                         "audio. Automatic transcription is disabled for quality safety."
                     )
+                form_error = _clone_form_error(text.strip(), ref_text.strip())
+                if form_error:
+                    return None, form_error
                 kw["voice_clone_prompt"] = model.create_voice_clone_prompt(
                     ref_audio=ref_audio,
                     ref_text=ref_text.strip(),
@@ -321,27 +343,31 @@ by Xiaomi AI Lab Next-gen Kaldi team.
                 with gr.Row():
                     with gr.Column(scale=1):
                         vc_text = gr.Textbox(
-                            label="Text to Synthesize / 待合成文本",
+                            label="1. Văn bản muốn tạo / Text to synthesize",
                             lines=4,
-                            placeholder="Enter the text you want to synthesize...",
+                            placeholder="Câu sẽ xuất hiện trong audio kết quả...",
+                            info="Dùng một câu mới để kiểm tra giọng clone.",
                         )
                         vc_ref_audio = gr.Audio(
-                            label="Reference Audio / 参考音频",
+                            label="2. Audio giọng mẫu / Reference audio",
                             type="filepath",
                             elem_classes="compact-audio",
                         )
                         gr.Markdown(
                             "<span style='font-size:0.85em;color:#888;'>"
-                            "Recommended: 3–10 seconds audio. "
+                            "Bắt buộc: 3–10 giây, một người nói rõ, không nhạc nền. "
                             "</span>"
                         )
                         vc_ref_text = gr.Textbox(
-                            label=("Reference Text (required) / 参考音频文本（必填）"),
+                            label="3. Lời đang nói trong audio mẫu / Exact transcript",
                             lines=2,
-                            placeholder="Exact full transcript of the reference audio.",
-                            info="Required for quality safety. Do not enter a profile name.",
+                            placeholder="Nghe audio mẫu và chép nguyên văn toàn bộ lời nói...",
+                            info=(
+                                "Không nhập lại ô số 1, trừ khi audio mẫu thực sự đang nói "
+                                "đúng câu đó."
+                            ),
                         )
-                        vc_lang = _lang_dropdown("Language (optional) / 语种 (可选)")
+                        vc_lang = _lang_dropdown("4. Ngôn ngữ audio kết quả / Output language")
                         with gr.Accordion("Instruct (optional)", open=False):
                             vc_instruct = gr.Textbox(label="Instruct", lines=2)
                         (
@@ -353,7 +379,7 @@ by Xiaomi AI Lab Next-gen Kaldi team.
                             vc_pp,
                             vc_po,
                         ) = _gen_settings()
-                        vc_btn = gr.Button("Generate / 生成", variant="primary")
+                        vc_btn = gr.Button("Tạo audio / Generate", variant="primary")
                     with gr.Column(scale=1):
                         vc_audio = gr.Audio(
                             label="Output Audio / 合成结果",
