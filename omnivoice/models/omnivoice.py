@@ -34,7 +34,7 @@ import os
 import re
 from dataclasses import dataclass, fields
 from functools import partial
-from typing import Any, List, Optional, Union
+from typing import Any, Callable, List, Optional, Union
 
 import numpy as np
 import torch
@@ -523,6 +523,7 @@ class OmniVoice(PreTrainedModel):
         duration: Union[float, list[Optional[float]], None] = None,
         speed: Union[float, list[Optional[float]], None] = None,
         generation_config: Optional[OmniVoiceGenerationConfig] = None,
+        generation_checkpoint: Optional[Callable[[], None]] = None,
         **kwargs,
     ) -> list[np.ndarray]:
         """Generate speech audio given text in various modes.
@@ -556,6 +557,8 @@ class OmniVoice(PreTrainedModel):
                 the model's default estimation.
             generation_config: Explicit config object. If provided, takes
                 precedence over ``**kwargs``.
+            generation_checkpoint: Optional callback invoked between inference
+                steps. It may raise to interrupt generation cooperatively.
             **kwargs: Generation config or its fields:
                 denoise: Whether to prepend the ``<|denoise|>`` token.
                 num_step: Number of iterative decoding steps.
@@ -581,6 +584,8 @@ class OmniVoice(PreTrainedModel):
             ``soundfile.write("out.wav", audios[0], model.sampling_rate)``.
         """
 
+        if generation_checkpoint is not None:
+            generation_checkpoint()
         if self.audio_tokenizer is None or self.text_tokenizer is None:
             raise RuntimeError(
                 "Model is not loaded with audio/text tokenizers. Make sure you "
@@ -605,6 +610,8 @@ class OmniVoice(PreTrainedModel):
             speed=speed,
             duration=duration,
         )
+        if generation_checkpoint is not None:
+            generation_checkpoint()
 
         short_idx, long_idx = full_task.get_indices(
             gen_config, self.audio_tokenizer.config.frame_rate
@@ -614,18 +621,24 @@ class OmniVoice(PreTrainedModel):
 
         if short_idx:
             short_task = full_task.slice_task(short_idx)
-            short_results = self._generate_iterative(short_task, gen_config)
+            short_results = self._generate_iterative(
+                short_task, gen_config, generation_checkpoint
+            )
             for idx, res in zip(short_idx, short_results):
                 results[idx] = res
 
         if long_idx:
             long_task = full_task.slice_task(long_idx)
-            long_results = self._generate_chunked(long_task, gen_config)
+            long_results = self._generate_chunked(
+                long_task, gen_config, generation_checkpoint
+            )
             for idx, res in zip(long_idx, long_results):
                 results[idx] = res
 
         generated_audios = []
         for i in range(full_task.batch_size):
+            if generation_checkpoint is not None:
+                generation_checkpoint()
             assert results[i] is not None, f"Result {i} was not generated"
             generated_audios.append(
                 self._decode_and_post_process(
@@ -817,7 +830,10 @@ class OmniVoice(PreTrainedModel):
         return generated_audio
 
     def _generate_chunked(
-        self, task: GenerationTask, gen_config: OmniVoiceGenerationConfig
+        self,
+        task: GenerationTask,
+        gen_config: OmniVoiceGenerationConfig,
+        generation_checkpoint: Optional[Callable[[], None]] = None,
     ) -> List[List[torch.Tensor]]:
         """Generate long audio by splitting text into chunks and batching.
 
@@ -882,7 +898,9 @@ class OmniVoice(PreTrainedModel):
                 ref_rms=[task.ref_rms[i] for i in indices],
                 speed=[task.speed[i] for i in indices] if task.speed else None,
             )
-            gen_tokens = self._generate_iterative(sub_task, gen_config)
+            gen_tokens = self._generate_iterative(
+                sub_task, gen_config, generation_checkpoint
+            )
             for j, idx in enumerate(indices):
                 chunk_results[idx].append(gen_tokens[j])
 
@@ -990,6 +1008,14 @@ class OmniVoice(PreTrainedModel):
 
         voice_clone_prompt_list = self._ensure_list(voice_clone_prompt, batch_size)
         if voice_clone_prompt_list[0] is not None:
+            frame_rate = self.audio_tokenizer.config.frame_rate
+            for prompt in voice_clone_prompt_list:
+                if prompt is None:
+                    continue
+                ref_duration = prompt.ref_audio_tokens.size(-1) / frame_rate
+                _validate_voice_clone_reference_text(
+                    str(prompt.ref_text or ""), ref_duration
+                )
             ref_text_list = [vc.ref_text for vc in voice_clone_prompt_list]
             ref_audio_tokens_list = [
                 vc.ref_audio_tokens for vc in voice_clone_prompt_list
@@ -1170,7 +1196,10 @@ class OmniVoice(PreTrainedModel):
         }
 
     def _generate_iterative(
-        self, task: GenerationTask, gen_config: OmniVoiceGenerationConfig
+        self,
+        task: GenerationTask,
+        gen_config: OmniVoiceGenerationConfig,
+        generation_checkpoint: Optional[Callable[[], None]] = None,
     ) -> List[torch.Tensor]:
         """N-step iterative unmasked decoding.
 
@@ -1184,6 +1213,8 @@ class OmniVoice(PreTrainedModel):
             input text).
         """
 
+        if generation_checkpoint is not None:
+            generation_checkpoint()
         B = task.batch_size
 
         for i in range(B):
@@ -1279,6 +1310,8 @@ class OmniVoice(PreTrainedModel):
         ).view(1, -1, 1)
 
         for step in range(gen_config.num_step):
+            if generation_checkpoint is not None:
+                generation_checkpoint()
             batch_logits = self(
                 input_ids=batch_input_ids,
                 audio_mask=batch_audio_mask,
@@ -1320,6 +1353,9 @@ class OmniVoice(PreTrainedModel):
                 tokens[i : i + 1, :, :t_len] = sample_tokens
                 batch_input_ids[i : i + 1, :, c_len - t_len : c_len] = sample_tokens
                 batch_input_ids[B + i : B + i + 1, :, :t_len] = sample_tokens
+
+            if generation_checkpoint is not None:
+                generation_checkpoint()
 
         return [tokens[i, :, : task.target_lens[i]] for i in range(B)]
 
