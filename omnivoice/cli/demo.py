@@ -96,6 +96,64 @@ def _reference_audio_error(
     return None
 
 
+def _to_pcm16(waveform: np.ndarray) -> np.ndarray:
+    """Convert model output to PCM16 without integer wraparound."""
+    audio = np.asarray(waveform, dtype=np.float32).reshape(-1)
+    if not np.all(np.isfinite(audio)):
+        raise ValueError("Generated audio contains non-finite samples.")
+    return (np.clip(audio, -1.0, 1.0) * 32767.0).astype(np.int16)
+
+
+def _has_suspicious_leading_audio_island(
+    waveform: np.ndarray,
+    sampling_rate: int,
+) -> bool:
+    """Detect a short leading burst separated from the main speech.
+
+    This is intentionally advisory. Some valid utterances start with a short
+    word followed by a pause, so callers must not trim the detected region.
+    """
+    audio = np.asarray(waveform, dtype=np.float32).reshape(-1)
+    if sampling_rate <= 0 or audio.size < int(1.0 * sampling_rate):
+        return False
+    if not np.all(np.isfinite(audio)):
+        return False
+
+    scan = audio[: min(audio.size, int(1.6 * sampling_rate))]
+    frame_size = max(1, int(0.02 * sampling_rate))
+    hop_size = max(1, int(0.01 * sampling_rate))
+    frame_rms = np.asarray(
+        [
+            np.sqrt(np.mean(scan[start : start + frame_size] ** 2))
+            for start in range(0, max(1, scan.size - frame_size + 1), hop_size)
+        ]
+    )
+    if frame_rms.size == 0:
+        return False
+
+    active_threshold = max(10 ** (-42 / 20), float(frame_rms.max()) * 0.08)
+    active = frame_rms >= active_threshold
+    changes = np.diff(np.pad(active.astype(np.int8), (1, 1)))
+    starts = np.flatnonzero(changes == 1)
+    ends = np.flatnonzero(changes == -1)
+    regions = [
+        (start * hop_size / sampling_rate, end * hop_size / sampling_rate)
+        for start, end in zip(starts, ends)
+        if (end - start) * hop_size >= int(0.04 * sampling_rate)
+    ]
+    if len(regions) < 2:
+        return False
+
+    first_start, first_end = regions[0]
+    second_start, _ = regions[1]
+    return (
+        first_start <= 0.25
+        and first_end <= 0.65
+        and second_start <= 1.35
+        and second_start - first_end >= 0.18
+    )
+
+
 # ---------------------------------------------------------------------------
 # Voice Design instruction templates
 # ---------------------------------------------------------------------------
@@ -264,6 +322,7 @@ def build_demo(
                 kw["voice_clone_prompt"] = model.create_voice_clone_prompt(
                     ref_audio=ref_audio,
                     ref_text=normalized_ref_text,
+                    preprocess_prompt=bool(preprocess_prompt),
                 )
 
             if instruct and instruct.strip():
@@ -273,8 +332,19 @@ def build_demo(
         except Exception as e:
             return None, f"Error: {type(e).__name__}: {e}"
 
-        waveform = (audio[0] * 32767).astype(np.int16)
-        return (sampling_rate, waveform), "Done."
+        try:
+            waveform = _to_pcm16(audio[0])
+        except ValueError as exc:
+            return None, f"Error: {exc}"
+
+        status = "Done."
+        if _has_suspicious_leading_audio_island(audio[0], sampling_rate):
+            status += (
+                " Cảnh báo chất lượng: phát hiện một đoạn âm ngắn bất thường ở đầu "
+                "rồi ngắt trước phần giọng chính. Hệ thống không tự cắt vì có thể làm "
+                "mất từ đầu; hãy nghe lại và đổi hoặc cắt audio mẫu nếu đây là nhiễu."
+            )
+        return (sampling_rate, waveform), status
 
     # Allow external wrappers (e.g. spaces.GPU for ZeroGPU Spaces)
     _gen = generate_fn if generate_fn is not None else _gen_core
