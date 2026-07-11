@@ -33,6 +33,7 @@ import numpy as np
 import torch
 
 from omnivoice import OmniVoice, OmniVoiceGenerationConfig
+from omnivoice.utils.audio import load_audio
 from omnivoice.utils.common import get_best_device
 from omnivoice.utils.lang_map import LANG_NAMES, lang_display_name
 
@@ -41,6 +42,17 @@ from omnivoice.utils.lang_map import LANG_NAMES, lang_display_name
 # Language list — all 600+ supported languages
 # ---------------------------------------------------------------------------
 _ALL_LANGUAGES = ["Auto"] + sorted(lang_display_name(n) for n in LANG_NAMES)
+_REFERENCE_LANGUAGES = [
+    ("Tiếng Việt", "vi"),
+    ("Tự động nhận diện", "Auto"),
+    ("English", "en"),
+    ("中文", "zh"),
+    ("日本語", "ja"),
+    ("한국어", "ko"),
+    ("Français", "fr"),
+    ("Deutsch", "de"),
+    ("Español", "es"),
+]
 
 
 def _normalized_form_text(value: str) -> str:
@@ -57,6 +69,29 @@ def _clone_form_error(target_text: str, reference_text: str) -> str | None:
         return (
             "Hai ô số 1 và số 3 đang giống nhau. Ô số 3 phải là nguyên văn lời "
             "đang nói trong audio mẫu; hãy dùng một câu khác ở ô số 1 để kiểm tra clone."
+        )
+    return None
+
+
+def _reference_audio_error(
+    ref_audio: str,
+    sampling_rate: int,
+) -> str | None:
+    try:
+        waveform = load_audio(ref_audio, sampling_rate)
+    except Exception as exc:
+        return f"Không thể đọc audio mẫu: {type(exc).__name__}: {exc}"
+
+    duration = waveform.shape[-1] / sampling_rate
+    if duration < 3.0:
+        return (
+            f"Audio mẫu chỉ dài {duration:.1f} giây. "
+            "Hãy dùng một đoạn giọng nói sạch từ 3 đến 10 giây."
+        )
+    if duration > 10.0:
+        return (
+            f"Audio mẫu dài {duration:.1f} giây, vượt giới hạn 10 giây. "
+            "Hãy cắt một đoạn chỉ có một người nói rõ trong 3 đến 10 giây."
         )
     return None
 
@@ -359,8 +394,14 @@ by Xiaomi AI Lab Next-gen Kaldi team.
                             "Bắt buộc: 3–10 giây, một người nói rõ, không nhạc nền. "
                             "</span>"
                         )
+                        vc_source_lang = gr.Dropdown(
+                            choices=_REFERENCE_LANGUAGES,
+                            value="vi",
+                            label="3. Ngôn ngữ trong audio mẫu / Reference language",
+                            info="Chọn đúng ngôn ngữ giúp Whisper nhận diện chính xác hơn.",
+                        )
                         vc_ref_text = gr.Textbox(
-                            label="3. Lời đang nói trong audio mẫu / Reference transcript",
+                            label="4. Lời đang nói trong audio mẫu / Reference transcript",
                             lines=2,
                             placeholder="Whisper sẽ tự điền sau khi tải audio; hãy nghe lại và sửa nếu cần...",
                             info=(
@@ -376,7 +417,7 @@ by Xiaomi AI Lab Next-gen Kaldi team.
                             value=False,
                         )
                         vc_lang = _lang_dropdown(
-                            "4. Ngôn ngữ audio kết quả / Output language"
+                            "5. Ngôn ngữ audio kết quả / Output language"
                         )
                         with gr.Accordion("Instruct (optional)", open=False):
                             vc_instruct = gr.Textbox(label="Instruct", lines=2)
@@ -432,16 +473,31 @@ by Xiaomi AI Lab Next-gen Kaldi team.
                         ref_text=ref_text or None,
                     )
 
-                def _transcribe_reference(ref_aud):
+                def _transcribe_reference(ref_aud, source_lang):
                     if not ref_aud:
                         return "", "", False
+                    audio_error = _reference_audio_error(ref_aud, sampling_rate)
+                    if audio_error:
+                        return "", audio_error, False
                     try:
-                        transcript = model.transcribe(ref_aud)
+                        language = (
+                            source_lang
+                            if source_lang and source_lang != "Auto"
+                            else None
+                        )
+                        transcript = model.transcribe(ref_aud, language=language)
                     except Exception as exc:
                         return (
                             "",
                             "Không thể tự nhận diện transcript. Bạn vẫn có thể nhập thủ công. "
                             f"Error: {type(exc).__name__}: {exc}",
+                            False,
+                        )
+                    if not any(character.isalnum() for character in transcript):
+                        return (
+                            "",
+                            "Whisper không nhận ra lời nói rõ ràng. Hãy thay audio sạch hơn "
+                            "hoặc nhập transcript thủ công.",
                             False,
                         )
                     return (
@@ -453,7 +509,12 @@ by Xiaomi AI Lab Next-gen Kaldi team.
 
                 vc_ref_audio.change(
                     _transcribe_reference,
-                    inputs=[vc_ref_audio],
+                    inputs=[vc_ref_audio, vc_source_lang],
+                    outputs=[vc_ref_text, vc_status, vc_transcript_confirmed],
+                )
+                vc_source_lang.change(
+                    _transcribe_reference,
+                    inputs=[vc_ref_audio, vc_source_lang],
                     outputs=[vc_ref_text, vc_status, vc_transcript_confirmed],
                 )
                 vc_ref_text.change(

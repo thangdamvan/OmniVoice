@@ -339,7 +339,7 @@ class OmniVoice(PreTrainedModel):
         logger.info("Loading ASR model %s ...", model_name)
         asr_dtype = (
             torch.float16
-            if str(self.device).startswith(("cuda", "xpu", "mps"))
+            if str(self.device).startswith(("cuda", "xpu"))
             else torch.float32
         )
 
