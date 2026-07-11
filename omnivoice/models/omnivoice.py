@@ -97,7 +97,9 @@ def _validate_voice_clone_reference_text(ref_text: str, ref_duration: float) -> 
     if ref_duration < 5.0:
         return normalized
 
-    contains_cjk = bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", normalized))
+    contains_cjk = bool(
+        re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", normalized)
+    )
     if contains_cjk:
         content_units = sum(character.isalnum() for character in normalized)
         minimum_units = max(4, math.ceil(ref_duration * 0.8))
@@ -337,7 +339,7 @@ class OmniVoice(PreTrainedModel):
         logger.info("Loading ASR model %s ...", model_name)
         asr_dtype = (
             torch.float16
-            if str(self.device).startswith(("cuda", "xpu"))
+            if str(self.device).startswith(("cuda", "xpu", "mps"))
             else torch.float32
         )
 
@@ -355,6 +357,7 @@ class OmniVoice(PreTrainedModel):
     def transcribe(
         self,
         audio: Union[str, tuple],
+        language: Optional[str] = None,
     ) -> str:
         """Transcribe audio using the loaded Whisper ASR model.
 
@@ -371,8 +374,12 @@ class OmniVoice(PreTrainedModel):
                 "ASR model is not loaded. Call model.load_asr_model() first."
             )
 
+        generate_kwargs = {"task": "transcribe"}
+        if language:
+            generate_kwargs["language"] = language
+
         if isinstance(audio, str):
-            return self._asr_pipe(audio)["text"].strip()
+            result = self._asr_pipe(audio, generate_kwargs=generate_kwargs)
         else:
             waveform, sr = audio
             if isinstance(waveform, torch.Tensor):
@@ -382,7 +389,8 @@ class OmniVoice(PreTrainedModel):
                 "array": waveform,
                 "sampling_rate": sr,
             }
-            return self._asr_pipe(audio_input)["text"].strip()
+            result = self._asr_pipe(audio_input, generate_kwargs=generate_kwargs)
+        return result["text"].strip()
 
     def get_input_embeddings(self):
         return self.llm.get_input_embeddings()

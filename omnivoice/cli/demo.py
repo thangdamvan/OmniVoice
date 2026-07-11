@@ -217,17 +217,18 @@ def build_demo(
             if mode == "clone":
                 if not ref_audio:
                     return None, "Please upload a reference audio."
-                if not ref_text or not ref_text.strip():
+                normalized_ref_text = ref_text.strip() if ref_text else None
+                if not normalized_ref_text:
                     return None, (
-                        "Please provide the exact full transcript of the reference "
-                        "audio. Automatic transcription is disabled for quality safety."
+                        "Whisper has not produced a reference transcript yet. "
+                        "Wait for auto-fill or enter it manually, then review it."
                     )
-                form_error = _clone_form_error(text.strip(), ref_text.strip())
+                form_error = _clone_form_error(text.strip(), normalized_ref_text)
                 if form_error:
                     return None, form_error
                 kw["voice_clone_prompt"] = model.create_voice_clone_prompt(
                     ref_audio=ref_audio,
-                    ref_text=ref_text.strip(),
+                    ref_text=normalized_ref_text,
                 )
 
             if instruct and instruct.strip():
@@ -359,15 +360,24 @@ by Xiaomi AI Lab Next-gen Kaldi team.
                             "</span>"
                         )
                         vc_ref_text = gr.Textbox(
-                            label="3. Lời đang nói trong audio mẫu / Exact transcript",
+                            label="3. Lời đang nói trong audio mẫu / Reference transcript",
                             lines=2,
-                            placeholder="Nghe audio mẫu và chép nguyên văn toàn bộ lời nói...",
+                            placeholder="Whisper sẽ tự điền sau khi tải audio; hãy nghe lại và sửa nếu cần...",
                             info=(
-                                "Không nhập lại ô số 1, trừ khi audio mẫu thực sự đang nói "
-                                "đúng câu đó."
+                                "Đây là lời trong audio mẫu, không phải câu muốn tạo ở ô số 1. "
+                                "Transcript tự động có thể sai và cần được kiểm tra."
                             ),
                         )
-                        vc_lang = _lang_dropdown("4. Ngôn ngữ audio kết quả / Output language")
+                        vc_transcript_confirmed = gr.Checkbox(
+                            label=(
+                                "Tôi đã nghe lại và transcript khớp với audio mẫu / "
+                                "I reviewed the transcript"
+                            ),
+                            value=False,
+                        )
+                        vc_lang = _lang_dropdown(
+                            "4. Ngôn ngữ audio kết quả / Output language"
+                        )
                         with gr.Accordion("Instruct (optional)", open=False):
                             vc_instruct = gr.Textbox(label="Instruct", lines=2)
                         (
@@ -388,8 +398,24 @@ by Xiaomi AI Lab Next-gen Kaldi team.
                         vc_status = gr.Textbox(label="Status / 状态", lines=2)
 
                 def _clone_fn(
-                    text, lang, ref_aud, ref_text, instruct, ns, gs, dn, sp, du, pp, po
+                    text,
+                    lang,
+                    ref_aud,
+                    ref_text,
+                    transcript_confirmed,
+                    instruct,
+                    ns,
+                    gs,
+                    dn,
+                    sp,
+                    du,
+                    pp,
+                    po,
                 ):
+                    if not transcript_confirmed:
+                        return None, (
+                            "Hãy nghe audio mẫu, kiểm tra transcript rồi đánh dấu xác nhận."
+                        )
                     return _gen(
                         text,
                         lang,
@@ -406,6 +432,36 @@ by Xiaomi AI Lab Next-gen Kaldi team.
                         ref_text=ref_text or None,
                     )
 
+                def _transcribe_reference(ref_aud):
+                    if not ref_aud:
+                        return "", "", False
+                    try:
+                        transcript = model.transcribe(ref_aud)
+                    except Exception as exc:
+                        return (
+                            "",
+                            "Không thể tự nhận diện transcript. Bạn vẫn có thể nhập thủ công. "
+                            f"Error: {type(exc).__name__}: {exc}",
+                            False,
+                        )
+                    return (
+                        transcript,
+                        "Whisper đã tự điền transcript. Hãy nghe lại audio mẫu và sửa "
+                        "nội dung trước khi tạo.",
+                        False,
+                    )
+
+                vc_ref_audio.change(
+                    _transcribe_reference,
+                    inputs=[vc_ref_audio],
+                    outputs=[vc_ref_text, vc_status, vc_transcript_confirmed],
+                )
+                vc_ref_text.change(
+                    lambda _value: False,
+                    inputs=[vc_ref_text],
+                    outputs=[vc_transcript_confirmed],
+                )
+
                 vc_btn.click(
                     _clone_fn,
                     inputs=[
@@ -413,6 +469,7 @@ by Xiaomi AI Lab Next-gen Kaldi team.
                         vc_lang,
                         vc_ref_audio,
                         vc_ref_text,
+                        vc_transcript_confirmed,
                         vc_instruct,
                         vc_ns,
                         vc_gs,
